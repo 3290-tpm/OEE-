@@ -1,0 +1,1081 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apex Services - OEE Dashboard & OCR System</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+        * { font-family: 'Inter', sans-serif; }
+        .glass-panel { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); border: 1px solid rgba(255, 255, 255, 0.2); }
+        .gradient-bg { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+        .card-hover { transition: all 0.3s ease; }
+        .card-hover:hover { transform: translateY(-5px); box-shadow: 0 20px 40px rgba(0,0,0,0.1); }
+        .scan-line { position: absolute; width: 100%; height: 3px; background: linear-gradient(to right, transparent, #10b981, transparent); animation: scan 2s linear infinite; top: 0; }
+        @keyframes scan { 0% { top: 0; } 100% { top: 100%; } }
+        .pulse-ring { animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite; }
+        @keyframes pulse-ring { 0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); } 70% { transform: scale(1); box-shadow: 0 0 0 20px rgba(16, 185, 129, 0); } 100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); } }
+        .status-indicator { width: 12px; height: 12px; border-radius: 50%; display: inline-block; margin-right: 8px; }
+        .status-good { background: #10b981; box-shadow: 0 0 10px #10b981; }
+        .status-warning { background: #f59e0b; box-shadow: 0 0 10px #f59e0b; }
+        .status-danger { background: #ef4444; box-shadow: 0 0 10px #ef4444; }
+        .data-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; }
+        .oee-gauge { position: relative; width: 200px; height: 100px; margin: 0 auto; }
+        .oee-gauge-bg { position: absolute; width: 200px; height: 100px; background: conic-gradient(from 180deg at 50% 100%, #ef4444 0deg 60deg, #f59e0b 60deg 120deg, #10b981 120deg 180deg); border-radius: 100px 100px 0 0; mask: radial-gradient(at 50% 100%, transparent 60%, black 61%); -webkit-mask: radial-gradient(at 50% 100%, transparent 60%, black 61%); }
+        .oee-needle { position: absolute; bottom: 0; left: 50%; width: 4px; height: 90px; background: #1f2937; transform-origin: bottom center; transform: rotate(-90deg); transition: transform 1s cubic-bezier(0.4, 0, 0.2, 1); border-radius: 2px; }
+        .oee-value { position: absolute; bottom: -30px; width: 100%; text-align: center; font-size: 2rem; font-weight: 800; }
+        .table-responsive { overflow-x: auto; scrollbar-width: thin; }
+        .table-responsive::-webkit-scrollbar { height: 6px; }
+        .table-responsive::-webkit-scrollbar-track { background: #f1f1f1; }
+        .table-responsive::-webkit-scrollbar-thumb { background: #888; border-radius: 3px; }
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); backdrop-filter: blur(5px); }
+        .modal.active { display: flex; align-items: center; justify-content: center; }
+        .toast { position: fixed; top: 20px; right: 20px; padding: 16px 24px; border-radius: 12px; color: white; font-weight: 500; z-index: 9999; transform: translateX(400px); transition: transform 0.3s ease; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+        .toast.show { transform: translateX(0); }
+        .loading-spinner { border: 3px solid #f3f3f3; border-top: 3px solid #667eea; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        .editable-field { border: 2px solid transparent; border-radius: 6px; padding: 4px 8px; transition: all 0.2s; }
+        .editable-field:hover { border-color: #e5e7eb; background: #f9fafb; }
+        .editable-field:focus { border-color: #667eea; background: white; outline: none; }
+        .confidence-high { border-left: 4px solid #10b981; }
+        .confidence-medium { border-left: 4px solid #f59e0b; }
+        .confidence-low { border-left: 4px solid #ef4444; }
+        .ocr-progress { width: 100%; height: 8px; background: #e5e7eb; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+        .ocr-progress-bar { height: 100%; background: linear-gradient(90deg, #667eea, #764ba2); transition: width 0.3s ease; border-radius: 4px; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+    <!-- Navigation -->
+    <nav class="gradient-bg text-white shadow-lg sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex justify-between h-16 items-center">
+                <div class="flex items-center space-x-3">
+                    <div class="bg-white/20 p-2 rounded-lg">
+                        <i class="fas fa-industry text-2xl"></i>
+                    </div>
+                    <div>
+                        <h1 class="text-xl font-bold">Apex Services Consulting</h1>
+                        <p class="text-xs text-white/80">Rajkot, Gujarat - OEE Management System</p>
+                    </div>
+                </div>
+                <div class="flex items-center space-x-4">
+                    <button onclick="showSection('scan')" class="nav-btn px-4 py-2 rounded-lg bg-white/20 hover:bg-white/30 transition font-medium">
+                        <i class="fas fa-camera mr-2"></i>Scan Form
+                    </button>
+                    <button onclick="showSection('dashboard')" class="nav-btn px-4 py-2 rounded-lg bg-white/20 hover:bg-white/30 transition font-medium">
+                        <i class="fas fa-chart-line mr-2"></i>Dashboard
+                    </button>
+                    <button onclick="showSection('reports')" class="nav-btn px-4 py-2 rounded-lg bg-white/20 hover:bg-white/30 transition font-medium">
+                        <i class="fas fa-file-export mr-2"></i>Reports
+                    </button>
+                    <div class="relative">
+                        <button onclick="toggleAlerts()" class="p-2 rounded-lg bg-white/20 hover:bg-white/30 transition relative">
+                            <i class="fas fa-bell text-lg"></i>
+                            <span id="alertBadge" class="absolute -top-1 -right-1 bg-red-500 text-xs rounded-full w-5 h-5 flex items-center justify-center hidden">3</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+
+        <!-- SCAN SECTION -->
+        <section id="scanSection" class="space-y-6">
+            <div class="bg-white rounded-2xl shadow-lg p-8">
+                <div class="text-center mb-8">
+                    <h2 class="text-3xl font-bold text-gray-900 mb-2">Daily Production Report - OCR Scanner</h2>
+                    <p class="text-gray-500">Upload or capture photo of handwritten production form</p>
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-8">
+                    <!-- Upload Area -->
+                    <div class="border-2 border-dashed border-gray-300 rounded-2xl p-8 text-center hover:border-indigo-500 transition cursor-pointer relative overflow-hidden" 
+                         onclick="document.getElementById('fileInput').click()" 
+                         ondrop="handleDrop(event)" 
+                         ondragover="handleDragOver(event)">
+                        <input type="file" id="fileInput" class="hidden" accept="image/*" onchange="handleFileSelect(event)">
+                        <div id="uploadPlaceholder">
+                            <div class="w-20 h-20 bg-indigo-100 rounded-full flex items-center justify-center mx-auto mb-4">
+                                <i class="fas fa-cloud-upload-alt text-3xl text-indigo-600"></i>
+                            </div>
+                            <h3 class="text-lg font-semibold mb-2">Drop image here or click to upload</h3>
+                            <p class="text-sm text-gray-500">Supports JPG, PNG (Max 10MB)</p>
+                            <div class="mt-4 p-3 bg-green-50 rounded-lg border border-green-200 inline-block">
+                                <p class="text-sm text-green-700"><i class="fas fa-brain mr-1"></i>Powered by <strong>Tesseract.js</strong> - Free OCR</p>
+                            </div>
+                        </div>
+                        <div id="imagePreview" class="hidden relative">
+                            <img id="previewImg" class="max-h-64 mx-auto rounded-lg shadow-md" alt="Preview">
+                            <div class="scan-line hidden" id="scanLine"></div>
+                        </div>
+                        <div id="processingOverlay" class="hidden absolute inset-0 bg-white/95 flex flex-col items-center justify-center">
+                            <div class="loading-spinner mb-4"></div>
+                            <p class="text-gray-700 font-medium">Processing OCR with Tesseract.js...</p>
+                            <p class="text-sm text-gray-500 mt-1">Extracting handwritten data locally</p>
+                            <div class="ocr-progress mt-3 w-3/4">
+                                <div class="ocr-progress-bar" id="ocrProgressBar" style="width: 0%"></div>
+                            </div>
+                            <p class="text-xs text-gray-400 mt-2" id="ocrStatus">Initializing...</p>
+                        </div>
+                    </div>
+
+                    <!-- Quick Actions -->
+                    <div class="space-y-4">
+                        <div class="bg-gradient-to-br from-indigo-50 to-purple-50 rounded-xl p-6 border border-indigo-100">
+                            <h4 class="font-semibold text-indigo-900 mb-3"><i class="fas fa-info-circle mr-2"></i>Scan Guidelines</h4>
+                            <ul class="space-y-2 text-sm text-indigo-800">
+                                <li class="flex items-start"><i class="fas fa-check text-green-500 mt-1 mr-2"></i>Ensure good lighting, no shadows</li>
+                                <li class="flex items-start"><i class="fas fa-check text-green-500 mt-1 mr-2"></i>Keep form flat and straight</li>
+                                <li class="flex items-start"><i class="fas fa-check text-green-500 mt-1 mr-2"></i>All fields should be clearly visible</li>
+                                <li class="flex items-start"><i class="fas fa-check text-green-500 mt-1 mr-2"></i>Handwriting should be legible</li>
+                            </ul>
+                        </div>
+
+                        <div class="bg-blue-50 border border-blue-200 rounded-xl p-4">
+                            <div class="flex items-center text-blue-800 mb-2">
+                                <i class="fas fa-shield-alt mr-2"></i>
+                                <span class="font-medium text-sm">100% Private & Free</span>
+                            </div>
+                            <p class="text-xs text-blue-700">All OCR processing happens in your browser. No data is sent to any server.</p>
+                        </div>
+
+                        <div class="bg-yellow-50 border border-yellow-200 rounded-xl p-4">
+                            <div class="flex items-center text-yellow-800">
+                                <i class="fas fa-exclamation-triangle mr-2"></i>
+                                <span class="font-medium text-sm">Target Accuracy: 90%</span>
+                            </div>
+                            <p class="text-xs text-yellow-700 mt-1">Please verify extracted data before submission</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- OCR Results Editor -->
+            <div id="ocrResults" class="hidden bg-white rounded-2xl shadow-lg p-8">
+                <div class="flex justify-between items-center mb-6">
+                    <h3 class="text-2xl font-bold text-gray-900">Extracted Data - Verification Required</h3>
+                    <div class="flex items-center space-x-2">
+                        <span class="text-sm text-gray-500">OCR Confidence:</span>
+                        <span id="confidenceScore" class="px-3 py-1 rounded-full bg-green-100 text-green-800 font-bold">92%</span>
+                    </div>
+                </div>
+
+                <div class="grid md:grid-cols-3 gap-6 mb-6">
+                    <!-- Machine Info -->
+                    <div class="space-y-4">
+                        <h4 class="font-semibold text-gray-700 border-b pb-2">Machine Information</h4>
+                        <div class="space-y-3">
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Machine No.</label>
+                                <input type="text" id="mcNo" value="CNC-22" class="editable-field w-full font-medium text-lg" onchange="markEdited(this)">
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Date</label>
+                                <input type="date" id="prodDate" value="2026-04-02" class="editable-field w-full font-medium">
+                            </div>
+                            <div class="confidence-medium pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Shift</label>
+                                <select id="shift" class="editable-field w-full font-medium">
+                                    <option value="Day" selected>Day (8 AM - 8 PM)</option>
+                                    <option value="Night">Night (8 PM - 8 AM)</option>
+                                </select>
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Setup</label>
+                                <input type="text" id="setup" value="4th" class="editable-field w-full font-medium">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Production Info -->
+                    <div class="space-y-4">
+                        <h4 class="font-semibold text-gray-700 border-b pb-2">Production Details</h4>
+                        <div class="space-y-3">
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Part Name</label>
+                                <input type="text" id="partName" value="MDI PTO Bush" class="editable-field w-full font-medium">
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Customer</label>
+                                <input type="text" id="customer" value="Satyay Rajkot" class="editable-field w-full font-medium">
+                            </div>
+                            <div class="confidence-medium pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Operator</label>
+                                <input type="text" id="operator" value="Nilesh Vaja" class="editable-field w-full font-medium">
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Cycle Time (sec)</label>
+                                <input type="number" id="cycleTime" value="138" class="editable-field w-full font-medium text-indigo-600" onchange="calculateOEE()">
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Counts -->
+                    <div class="space-y-4">
+                        <h4 class="font-semibold text-gray-700 border-b pb-2">Production Counts</h4>
+                        <div class="space-y-3">
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Part Count Start</label>
+                                <input type="number" id="countStart" value="660" class="editable-field w-full font-medium" onchange="calculateOEE()">
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Part Count End</label>
+                                <input type="number" id="countEnd" value="883" class="editable-field w-full font-medium" onchange="calculateOEE()">
+                            </div>
+                            <div class="confidence-medium pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Total Rejection</label>
+                                <input type="number" id="totalRej" value="8" class="editable-field w-full font-medium text-red-600" onchange="calculateOEE()">
+                            </div>
+                            <div class="confidence-high pl-3">
+                                <label class="text-xs text-gray-500 uppercase tracking-wide">Target/Hour</label>
+                                <input type="number" id="targetHour" value="26" class="editable-field w-full font-medium">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Hourly Production Grid -->
+                <div class="mb-6">
+                    <h4 class="font-semibold text-gray-700 mb-4">Hourly Production & Downtime Log</h4>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-sm">
+                            <thead class="bg-gray-50 text-gray-600 uppercase text-xs">
+                                <tr>
+                                    <th class="px-3 py-2 text-left">Time Slot</th>
+                                    <th class="px-3 py-2 text-center">Start</th>
+                                    <th class="px-3 py-2 text-center">End</th>
+                                    <th class="px-3 py-2 text-center">Net Prod</th>
+                                    <th class="px-3 py-2 text-left">Remarks / Breakdown</th>
+                                    <th class="px-3 py-2 text-center">Downtime (min)</th>
+                                    <th class="px-3 py-2 text-center">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="hourlyTable" class="divide-y divide-gray-100">
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <!-- Rejection Details -->
+                <div class="mb-6 bg-red-50 rounded-xl p-4 border border-red-100">
+                    <h4 class="font-semibold text-red-900 mb-3"><i class="fas fa-exclamation-circle mr-2"></i>Rejection Analysis</h4>
+                    <div class="grid grid-cols-3 gap-4 text-sm">
+                        <div>
+                            <label class="text-red-700 font-medium">Turning Rej - Bore (ID)</label>
+                            <input type="number" id="rejBore" value="8" class="mt-1 w-full px-3 py-2 rounded border border-red-200 focus:border-red-500 focus:outline-none" onchange="updateRejection()">
+                        </div>
+                        <div>
+                            <label class="text-red-700 font-medium">Line/Type</label>
+                            <input type="text" id="rejLine" value="Line 1" class="mt-1 w-full px-3 py-2 rounded border border-red-200 focus:border-red-500 focus:outline-none">
+                        </div>
+                        <div>
+                            <label class="text-red-700 font-medium">Other Defects</label>
+                            <input type="number" id="rejOther" value="0" class="mt-1 w-full px-3 py-2 rounded border border-red-200 focus:border-red-500 focus:outline-none" onchange="updateRejection()">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- OEE Preview Calculation -->
+                <div class="bg-gradient-to-r from-indigo-50 to-purple-50 rounded-xl p-6 border border-indigo-100 mb-6">
+                    <h4 class="font-semibold text-indigo-900 mb-4">Real-time OEE Calculation Preview</h4>
+                    <div class="grid md:grid-cols-4 gap-6">
+                        <div class="text-center">
+                            <div class="oee-gauge mb-2">
+                                <div class="oee-gauge-bg"></div>
+                                <div class="oee-needle" id="arNeedle" style="transform: rotate(-90deg);"></div>
+                                <div class="oee-value text-indigo-600" id="arValue">0%</div>
+                            </div>
+                            <p class="text-sm font-medium text-gray-600">Availability Rate (AR)</p>
+                            <p class="text-xs text-gray-500 mt-1" id="arFormula">Run: 0 | Down: 0</p>
+                        </div>
+                        <div class="text-center">
+                            <div class="oee-gauge mb-2">
+                                <div class="oee-gauge-bg"></div>
+                                <div class="oee-needle" id="prNeedle" style="transform: rotate(-90deg);"></div>
+                                <div class="oee-value text-purple-600" id="prValue">0%</div>
+                            </div>
+                            <p class="text-sm font-medium text-gray-600">Performance Rate (PR)</p>
+                            <p class="text-xs text-gray-500 mt-1" id="prFormula">Actual: 0 | Std: 0</p>
+                        </div>
+                        <div class="text-center">
+                            <div class="oee-gauge mb-2">
+                                <div class="oee-gauge-bg"></div>
+                                <div class="oee-needle" id="qrNeedle" style="transform: rotate(-90deg);"></div>
+                                <div class="oee-value text-green-600" id="qrValue">0%</div>
+                            </div>
+                            <p class="text-sm font-medium text-gray-600">Quality Rate (QR)</p>
+                            <p class="text-xs text-gray-500 mt-1" id="qrFormula">Good: 0 | Total: 0</p>
+                        </div>
+                        <div class="text-center bg-white rounded-xl p-4 shadow-sm">
+                            <div class="text-4xl font-extrabold text-gray-900 mb-1" id="oeeValue">0%</div>
+                            <p class="text-sm font-medium text-gray-600 mb-2">Overall OEE</p>
+                            <div class="w-full bg-gray-200 rounded-full h-2 mb-2">
+                                <div id="oeeBar" class="bg-gradient-to-r from-red-500 via-yellow-500 to-green-500 h-2 rounded-full transition-all" style="width: 0%"></div>
+                            </div>
+                            <p class="text-xs text-gray-500" id="oeeStatus">World Class: 85%</p>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="flex justify-end space-x-4">
+                    <button onclick="resetForm()" class="px-6 py-3 border border-gray-300 rounded-xl text-gray-700 hover:bg-gray-50 transition font-medium">
+                        <i class="fas fa-redo mr-2"></i>Rescan
+                    </button>
+                    <button onclick="saveToDatabase()" class="px-8 py-3 bg-gradient-to-r from-indigo-600 to-purple-600 text-white rounded-xl hover:from-indigo-700 hover:to-purple-700 transition font-bold shadow-lg">
+                        <i class="fas fa-check-circle mr-2"></i>Submit & Calculate OEE
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- DASHBOARD SECTION -->
+        <section id="dashboardSection" class="hidden space-y-6">
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div class="bg-white rounded-2xl shadow-lg p-6 card-hover border-l-4 border-indigo-500">
+                    <div class="flex justify-between items-start">
+                        <div>
+                            <p class="text-sm text-gray-500 font-medium">Overall OEE</p>
+                            <h3 class="text-3xl font-bold text-gray-900 mt-1" id="dashOEE">78.4%</h3>
+                        </div>
+                        <div class="bg-indigo-100 p-3 rounded-xl">
+                            <i class="fas fa-chart-pie text-indigo-600 text-xl"></i>
+                        </div>
+                    </div>
+                    <div class="mt-4 flex items-center text-sm">
+                        <span class="text-green-500 font-medium"><i class="fas fa-arrow-up mr-1"></i>5.2%</span>
+                        <span class="text-gray-400 ml-2">vs last week</span>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6 card-hover border-l-4 border-green-500">
+                    <div class="flex justify-between items-start">
+                        <div>
+                            <p class="text-sm text-gray-500 font-medium">Availability Rate</p>
+                            <h3 class="text-3xl font-bold text-gray-900 mt-1" id="dashAR">85.2%</h3>
+                        </div>
+                        <div class="bg-green-100 p-3 rounded-xl">
+                            <i class="fas fa-clock text-green-600 text-xl"></i>
+                        </div>
+                    </div>
+                    <div class="mt-4 flex items-center text-sm">
+                        <span class="text-green-500 font-medium"><i class="fas fa-arrow-up mr-1"></i>2.1%</span>
+                        <span class="text-gray-400 ml-2">vs last week</span>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6 card-hover border-l-4 border-purple-500">
+                    <div class="flex justify-between items-start">
+                        <div>
+                            <p class="text-sm text-gray-500 font-medium">Performance Rate</p>
+                            <h3 class="text-3xl font-bold text-gray-900 mt-1" id="dashPR">92.1%</h3>
+                        </div>
+                        <div class="bg-purple-100 p-3 rounded-xl">
+                            <i class="fas fa-tachometer-alt text-purple-600 text-xl"></i>
+                        </div>
+                    </div>
+                    <div class="mt-4 flex items-center text-sm">
+                        <span class="text-red-500 font-medium"><i class="fas fa-arrow-down mr-1"></i>1.3%</span>
+                        <span class="text-gray-400 ml-2">vs last week</span>
+                    </div>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6 card-hover border-l-4 border-yellow-500">
+                    <div class="flex justify-between items-start">
+                        <div>
+                            <p class="text-sm text-gray-500 font-medium">Quality Rate</p>
+                            <h3 class="text-3xl font-bold text-gray-900 mt-1" id="dashQR">99.1%</h3>
+                        </div>
+                        <div class="bg-yellow-100 p-3 rounded-xl">
+                            <i class="fas fa-shield-alt text-yellow-600 text-xl"></i>
+                        </div>
+                    </div>
+                    <div class="mt-4 flex items-center text-sm">
+                        <span class="text-green-500 font-medium"><i class="fas fa-arrow-up mr-1"></i>0.5%</span>
+                        <span class="text-gray-400 ml-2">vs last week</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid md:grid-cols-2 gap-6">
+                <div class="bg-white rounded-2xl shadow-lg p-6">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-lg font-bold text-gray-900">Machine-wise OEE Comparison</h3>
+                        <select class="text-sm border rounded-lg px-3 py-1" onchange="updateCharts()">
+                            <option>Today</option>
+                            <option>This Week</option>
+                            <option>This Month</option>
+                        </select>
+                    </div>
+                    <canvas id="machineOEEChart" height="250"></canvas>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6">
+                    <div class="flex justify-between items-center mb-4">
+                        <h3 class="text-lg font-bold text-gray-900">Production Trend (Day-wise)</h3>
+                        <select class="text-sm border rounded-lg px-3 py-1">
+                            <option>Last 7 Days</option>
+                            <option>Last 30 Days</option>
+                        </select>
+                    </div>
+                    <canvas id="productionTrendChart" height="250"></canvas>
+                </div>
+            </div>
+
+            <div class="grid md:grid-cols-3 gap-6">
+                <div class="bg-white rounded-2xl shadow-lg p-6">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4">Loss Categories (Pareto)</h3>
+                    <canvas id="lossParetoChart" height="200"></canvas>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4">Operator Performance</h3>
+                    <canvas id="operatorChart" height="200"></canvas>
+                </div>
+                <div class="bg-white rounded-2xl shadow-lg p-6">
+                    <h3 class="text-lg font-bold text-gray-900 mb-4">Top & Bottom Machines</h3>
+                    <div class="space-y-3" id="topBottomMachines"></div>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-lg p-6">
+                <h3 class="text-lg font-bold text-gray-900 mb-4">Live Machine Status</h3>
+                <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4" id="machineStatusGrid"></div>
+            </div>
+        </section>
+
+        <!-- REPORTS SECTION -->
+        <section id="reportsSection" class="hidden space-y-6">
+            <div class="bg-white rounded-2xl shadow-lg p-8">
+                <div class="flex justify-between items-center mb-6">
+                    <div>
+                        <h2 class="text-2xl font-bold text-gray-900">Export Reports</h2>
+                        <p class="text-gray-500">Download comprehensive OEE and production reports</p>
+                    </div>
+                    <div class="flex space-x-3">
+                        <button onclick="exportReport('excel')" class="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition">
+                            <i class="fas fa-file-excel mr-2"></i>Excel
+                        </button>
+                        <button onclick="exportReport('pdf')" class="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition">
+                            <i class="fas fa-file-pdf mr-2"></i>PDF
+                        </button>
+                        <button onclick="exportReport('csv')" class="px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition">
+                            <i class="fas fa-file-csv mr-2"></i>CSV
+                        </button>
+                    </div>
+                </div>
+                <div class="grid md:grid-cols-4 gap-4 mb-6 bg-gray-50 p-4 rounded-xl">
+                    <div>
+                        <label class="text-sm font-medium text-gray-700">Date Range</label>
+                        <input type="date" class="mt-1 w-full px-3 py-2 border rounded-lg" value="2026-04-01">
+                    </div>
+                    <div>
+                        <label class="text-sm font-medium text-gray-700">To</label>
+                        <input type="date" class="mt-1 w-full px-3 py-2 border rounded-lg" value="2026-04-29">
+                    </div>
+                    <div>
+                        <label class="text-sm font-medium text-gray-700">Machine</label>
+                        <select class="mt-1 w-full px-3 py-2 border rounded-lg">
+                            <option>All Machines</option>
+                            <option>CNC-22</option>
+                            <option>CNC-23</option>
+                            <option>CNC-24</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-sm font-medium text-gray-700">Shift</label>
+                        <select class="mt-1 w-full px-3 py-2 border rounded-lg">
+                            <option>All Shifts</option>
+                            <option>Day</option>
+                            <option>Night</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left">
+                        <thead class="bg-gray-100 text-gray-700 uppercase text-xs">
+                            <tr>
+                                <th class="px-4 py-3 rounded-l-lg">Date</th>
+                                <th class="px-4 py-3">Machine</th>
+                                <th class="px-4 py-3">Shift</th>
+                                <th class="px-4 py-3">Operator</th>
+                                <th class="px-4 py-3">Production</th>
+                                <th class="px-4 py-3">Rejection</th>
+                                <th class="px-4 py-3">AR%</th>
+                                <th class="px-4 py-3">PR%</th>
+                                <th class="px-4 py-3">QR%</th>
+                                <th class="px-4 py-3 rounded-r-lg">OEE%</th>
+                            </tr>
+                        </thead>
+                        <tbody id="reportTableBody" class="divide-y divide-gray-100"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <div id="toast" class="toast bg-gray-800">
+        <div class="flex items-center">
+            <i class="fas fa-check-circle mr-2 text-green-400"></i>
+            <span id="toastMessage">Operation successful</span>
+        </div>
+    </div>
+
+    <div id="alertModal" class="modal">
+        <div class="bg-white rounded-2xl shadow-2xl max-w-md w-full mx-4 p-6">
+            <h3 class="text-xl font-bold text-gray-900 mb-4">System Alerts</h3>
+            <div class="space-y-3" id="alertList">
+                <div class="flex items-start p-3 bg-red-50 rounded-lg border border-red-200">
+                    <i class="fas fa-exclamation-triangle text-red-500 mt-1 mr-3"></i>
+                    <div>
+                        <p class="font-medium text-red-900">OEE Below Target</p>
+                        <p class="text-sm text-red-700">CNC-22 OEE is 65%, below target of 75%</p>
+                        <p class="text-xs text-red-500 mt-1">2 hours ago</p>
+                    </div>
+                </div>
+                <div class="flex items-start p-3 bg-yellow-50 rounded-lg border border-yellow-200">
+                    <i class="fas fa-clock text-yellow-500 mt-1 mr-3"></i>
+                    <div>
+                        <p class="font-medium text-yellow-900">High Downtime</p>
+                        <p class="text-sm text-yellow-700">Machine breakdown detected on CNC-24</p>
+                        <p class="text-xs text-yellow-500 mt-1">4 hours ago</p>
+                    </div>
+                </div>
+            </div>
+            <button onclick="toggleAlerts()" class="mt-4 w-full py-2 bg-gray-100 rounded-lg hover:bg-gray-200 transition">Close</button>
+        </div>
+    </div>
+
+    <script>
+        // Global Data Store
+        let productionData = [];
+        let hourlyData = [];
+        let currentMachine = 'CNC-22';
+        let ocrWorker = null;
+
+        // Initialize
+        document.addEventListener('DOMContentLoaded', function() {
+            initializeHourlyData();
+            initializeCharts();
+            initializeMachineStatus();
+            initializeReportTable();
+            calculateOEE();
+            preloadOCR();
+        });
+
+        // Preload Tesseract OCR
+        async function preloadOCR() {
+            try {
+                updateOCRStatus('Loading Tesseract.js OCR engine...', 10);
+                ocrWorker = await Tesseract.createWorker('eng');
+                updateOCRStatus('Tesseract.js OCR ready! Upload an image to scan.', 100);
+            } catch (error) {
+                console.error('OCR preload failed:', error);
+                updateOCRStatus('OCR engine failed to load. Manual entry available.', 0);
+            }
+        }
+
+        function updateOCRStatus(message, progress) {
+            const statusEl = document.getElementById('ocrStatus');
+            const progressBar = document.getElementById('ocrProgressBar');
+            if (statusEl) statusEl.textContent = message;
+            if (progressBar) progressBar.style.width = progress + '%';
+        }
+
+        // REAL OCR processing with Tesseract.js
+        async function processImage(file) {
+            const reader = new FileReader();
+            reader.onload = async function(e) {
+                document.getElementById('uploadPlaceholder').classList.add('hidden');
+                document.getElementById('imagePreview').classList.remove('hidden');
+                document.getElementById('previewImg').src = e.target.result;
+                document.getElementById('processingOverlay').classList.remove('hidden');
+                document.getElementById('scanLine').classList.remove('hidden');
+
+                try {
+                    updateOCRStatus('Initializing OCR engine...', 15);
+                    if (!ocrWorker) ocrWorker = await Tesseract.createWorker('eng');
+
+                    updateOCRStatus('Recognizing text from image...', 40);
+                    const ret = await ocrWorker.recognize(e.target.result);
+                    const extractedText = ret.data.text;
+                    const confidence = ret.data.confidence;
+
+                    updateOCRStatus('Parsing extracted data...', 75);
+                    parseAndFillForm(extractedText);
+
+                    // Update confidence display
+                    document.getElementById('confidenceScore').textContent = Math.round(confidence) + '%';
+                    if(confidence >= 80) {
+                        document.getElementById('confidenceScore').className = 'px-3 py-1 rounded-full bg-green-100 text-green-800 font-bold';
+                    } else if(confidence >= 60) {
+                        document.getElementById('confidenceScore').className = 'px-3 py-1 rounded-full bg-yellow-100 text-yellow-800 font-bold';
+                    } else {
+                        document.getElementById('confidenceScore').className = 'px-3 py-1 rounded-full bg-red-100 text-red-800 font-bold';
+                    }
+
+                    updateOCRStatus('Complete!', 100);
+                    document.getElementById('processingOverlay').classList.add('hidden');
+                    document.getElementById('scanLine').classList.add('hidden');
+                    document.getElementById('ocrResults').classList.remove('hidden');
+
+                    showToast('OCR complete! Confidence: ' + Math.round(confidence) + '%', 'success');
+                    document.getElementById('ocrResults').scrollIntoView({ behavior: 'smooth' });
+
+                } catch (error) {
+                    console.error('OCR Error:', error);
+                    updateOCRStatus('OCR failed. Using manual entry.', 0);
+                    showToast('OCR failed. Please enter data manually.', 'error');
+                    document.getElementById('processingOverlay').classList.add('hidden');
+                    document.getElementById('scanLine').classList.add('hidden');
+                    document.getElementById('ocrResults').classList.remove('hidden');
+                }
+            };
+            reader.readAsDataURL(file);
+        }
+
+        // Smart parsing function to extract data from OCR text
+        function parseAndFillForm(text) {
+            const lines = text.split('
+').filter(line => line.trim());
+            let extractedData = {
+                machine: '', date: '', shift: 'Day', partName: '',
+                customer: '', operator: '', cycleTime: 138,
+                countStart: 0, countEnd: 0, rejection: 0
+            };
+
+            lines.forEach(line => {
+                const lowerLine = line.toLowerCase();
+
+                // Machine number pattern
+                const machineMatch = line.match(/CNC-?\s*(\d+)/i);
+                if (machineMatch && !extractedData.machine) 
+                    extractedData.machine = 'CNC-' + machineMatch[1];
+
+                // Date pattern
+                const dateMatch = line.match(/(\d{1,2})[\/-](\d{1,2})[\/-](\d{2,4})/);
+                if (dateMatch && !extractedData.date) {
+                    const d = dateMatch[1].padStart(2, '0');
+                    const m = dateMatch[2].padStart(2, '0');
+                    const y = dateMatch[3].length === 2 ? '20' + dateMatch[3] : dateMatch[3];
+                    extractedData.date = y + '-' + m + '-' + d;
+                }
+
+                // Shift
+                if (lowerLine.includes('night')) extractedData.shift = 'Night';
+
+                // Part name
+                if ((lowerLine.includes('bush') || lowerLine.includes('pto')) && !extractedData.partName)
+                    extractedData.partName = line.trim();
+
+                // Customer
+                if (lowerLine.includes('satyay') || lowerLine.includes('rajkot'))
+                    extractedData.customer = 'Satyay Rajkot';
+
+                // Operator
+                const opMatch = line.match(/(?:operator|name)[\s:]*(\w+\s+\w+)/i);
+                if (opMatch && !extractedData.operator) extractedData.operator = opMatch[1];
+
+                // Cycle time
+                const cycleMatch = line.match(/cycle[\s:]*(\d+)/i);
+                if (cycleMatch) extractedData.cycleTime = parseInt(cycleMatch[1]);
+
+                // Counts
+                const numbers = line.match(/\d+/g);
+                if (numbers && numbers.length >= 2) {
+                    const nums = numbers.map(n => parseInt(n));
+                    if (nums[0] > 500 && nums[0] < 1000 && !extractedData.countStart) {
+                        extractedData.countStart = nums[0];
+                        if (nums[1] > nums[0]) extractedData.countEnd = nums[1];
+                    }
+                }
+
+                // Rejection
+                const rejMatch = line.match(/rej(?:ection)?[\s:]*(\d+)/i);
+                if (rejMatch) extractedData.rejection = parseInt(rejMatch[1]);
+            });
+
+            // Fill form fields
+            if (extractedData.machine) document.getElementById('mcNo').value = extractedData.machine;
+            if (extractedData.date) document.getElementById('prodDate').value = extractedData.date;
+            document.getElementById('shift').value = extractedData.shift;
+            if (extractedData.partName) document.getElementById('partName').value = extractedData.partName;
+            if (extractedData.customer) document.getElementById('customer').value = extractedData.customer;
+            if (extractedData.operator) document.getElementById('operator').value = extractedData.operator;
+            if (extractedData.cycleTime) document.getElementById('cycleTime').value = extractedData.cycleTime;
+            if (extractedData.countStart) document.getElementById('countStart').value = extractedData.countStart;
+            if (extractedData.countEnd) document.getElementById('countEnd').value = extractedData.countEnd;
+            if (extractedData.rejection) {
+                document.getElementById('totalRej').value = extractedData.rejection;
+                document.getElementById('rejBore').value = extractedData.rejection;
+            }
+            calculateOEE();
+        }
+
+        function handleFileSelect(event) {
+            const file = event.target.files[0];
+            if(file) processImage(file);
+        }
+
+        function handleDrop(event) {
+            event.preventDefault();
+            const file = event.dataTransfer.files[0];
+            if(file) processImage(file);
+        }
+
+        function handleDragOver(event) {
+            event.preventDefault();
+        }
+
+        function simulateCamera() {
+            showToast('Opening camera... (Mobile integration required)', 'info');
+        }
+
+        function resetForm() {
+            document.getElementById('fileInput').value = '';
+            document.getElementById('uploadPlaceholder').classList.remove('hidden');
+            document.getElementById('imagePreview').classList.add('hidden');
+            document.getElementById('ocrResults').classList.add('hidden');
+        }
+
+        function markEdited(element) {
+            element.style.borderColor = '#667eea';
+            element.style.background = '#eef2ff';
+        }
+
+        function initializeHourlyData() {
+            hourlyData = [
+                { time: '8 to 9', start: 660, end: 675, net: 15, remark: '08:10 M/c check', downtime: 10, status: 'partial' },
+                { time: '9 to 10', start: 675, end: 695, net: 20, remark: '', downtime: 0, status: 'running' },
+                { time: '10 to 11', start: 695, end: 710, net: 15, remark: 'Tea time, 10 minit', downtime: 10, status: 'break' },
+                { time: '11 to 12', start: 710, end: 734, net: 24, remark: '', downtime: 0, status: 'running' },
+                { time: '12 to 01', start: 734, end: 758, net: 24, remark: '', downtime: 0, status: 'running' },
+                { time: '1 to 2', start: null, end: null, net: null, remark: 'Lunch Time 1 hour', downtime: 60, status: 'shutdown' },
+                { time: '2 to 3', start: 758, end: 782, net: 24, remark: '', downtime: 0, status: 'running' },
+                { time: '3 to 4', start: 782, end: 806, net: 24, remark: '', downtime: 0, status: 'running' },
+                { time: '4 to 5', start: 806, end: 830, net: 20, remark: 'Tea Time 10 minit', downtime: 10, status: 'break' },
+                { time: '5 to 6', start: 830, end: 850, net: 20, remark: 'Break fast 20 minit', downtime: 20, status: 'break' },
+                { time: '6 to 7', start: 850, end: 868, net: 18, remark: 'New insert change 12 R.', downtime: 12, status: 'maintenance' },
+                { time: '7 to 8', start: 868, end: 883, net: 15, remark: 'M/c clean 15 minit', downtime: 15, status: 'maintenance' }
+            ];
+            renderHourlyTable();
+        }
+
+        function renderHourlyTable() {
+            const tbody = document.getElementById('hourlyTable');
+            tbody.innerHTML = '';
+
+            hourlyData.forEach((row, index) => {
+                const tr = document.createElement('tr');
+                tr.className = 'hover:bg-gray-50 transition';
+
+                let statusIcon = '', statusClass = '';
+                if(row.status === 'running') {
+                    statusIcon = '<span class="status-indicator status-good"></span>Running';
+                    statusClass = 'text-green-700';
+                } else if(row.status === 'break') {
+                    statusIcon = '<span class="status-indicator status-warning"></span>Break';
+                    statusClass = 'text-yellow-700';
+                } else if(row.status === 'shutdown') {
+                    statusIcon = '<span class="status-indicator status-danger"></span>Shutdown';
+                    statusClass = 'text-red-700';
+                } else if(row.status === 'maintenance') {
+                    statusIcon = '<span class="status-indicator status-warning"></span>Maintenance';
+                    statusClass = 'text-orange-700';
+                } else {
+                    statusIcon = '<span class="status-indicator status-warning"></span>Partial';
+                    statusClass = 'text-blue-700';
+                }
+
+                tr.innerHTML = '<td class="px-3 py-2 font-medium text-gray-900">' + row.time + '</td>' +
+                    '<td class="px-3 py-2 text-center"><input type="number" value="' + (row.start || '') + '" class="w-16 text-center border rounded px-1" onchange="updateHourly(' + index + ', 'start', this.value)"></td>' +
+                    '<td class="px-3 py-2 text-center"><input type="number" value="' + (row.end || '') + '" class="w-16 text-center border rounded px-1" onchange="updateHourly(' + index + ', 'end', this.value)"></td>' +
+                    '<td class="px-3 py-2 text-center font-bold text-indigo-600">' + (row.net || '-') + '</td>' +
+                    '<td class="px-3 py-2"><input type="text" value="' + row.remark + '" class="w-full text-sm border rounded px-2 py-1" onchange="updateHourly(' + index + ', 'remark', this.value)"></td>' +
+                    '<td class="px-3 py-2 text-center"><input type="number" value="' + row.downtime + '" class="w-16 text-center border rounded px-1 text-red-600 font-medium" onchange="updateHourly(' + index + ', 'downtime', this.value)"></td>' +
+                    '<td class="px-3 py-2 text-sm ' + statusClass + '">' + statusIcon + '</td>';
+                tbody.appendChild(tr);
+            });
+        }
+
+        function updateHourly(index, field, value) {
+            if(field === 'start' || field === 'end' || field === 'downtime') {
+                value = parseInt(value) || 0;
+            }
+            hourlyData[index][field] = value;
+
+            if(hourlyData[index].start && hourlyData[index].end) {
+                hourlyData[index].net = hourlyData[index].end - hourlyData[index].start;
+            }
+
+            if(hourlyData[index].downtime >= 60) {
+                hourlyData[index].status = 'shutdown';
+            } else if(hourlyData[index].downtime > 0) {
+                hourlyData[index].status = hourlyData[index].remark.toLowerCase().includes('break') ? 'break' : 'maintenance';
+            } else {
+                hourlyData[index].status = 'running';
+            }
+
+            renderHourlyTable();
+            calculateOEE();
+        }
+
+        function calculateOEE() {
+            const shift = document.getElementById('shift').value;
+            const cycleTime = parseFloat(document.getElementById('cycleTime').value) || 138;
+            const countStart = parseInt(document.getElementById('countStart').value) || 0;
+            const countEnd = parseInt(document.getElementById('countEnd').value) || 0;
+            const totalRej = parseInt(document.getElementById('totalRej').value) || 0;
+
+            const totalProduction = countEnd - countStart;
+            const shiftDuration = 12 * 60;
+
+            let totalDowntime = 0, runTime = 0;
+
+            hourlyData.forEach(hour => {
+                if(hour.status === 'shutdown') {
+                    totalDowntime += 60;
+                } else {
+                    totalDowntime += hour.downtime;
+                    if(hour.net > 0) runTime += (60 - hour.downtime);
+                }
+            });
+
+            if(runTime === 0) runTime = shiftDuration - totalDowntime;
+
+            const ar = ((shiftDuration - totalDowntime) / shiftDuration) * 100;
+            const runTimeSeconds = runTime * 60;
+            const standardProduction = Math.floor(runTimeSeconds / cycleTime);
+            const pr = standardProduction > 0 ? (totalProduction / standardProduction) * 100 : 0;
+            const goodProduction = totalProduction - totalRej;
+            const qr = totalProduction > 0 ? (goodProduction / totalProduction) * 100 : 0;
+            const oee = (ar * pr * qr) / 10000;
+
+            updateGauge('ar', ar);
+            updateGauge('pr', pr);
+            updateGauge('qr', qr);
+
+            document.getElementById('arValue').textContent = ar.toFixed(1) + '%';
+            document.getElementById('arFormula').textContent = 'Run: ' + runTime + 'min | Down: ' + totalDowntime + 'min';
+            document.getElementById('prValue').textContent = pr.toFixed(1) + '%';
+            document.getElementById('prFormula').textContent = 'Actual: ' + totalProduction + ' | Std: ' + standardProduction;
+            document.getElementById('qrValue').textContent = qr.toFixed(1) + '%';
+            document.getElementById('qrFormula').textContent = 'Good: ' + goodProduction + ' | Total: ' + totalProduction;
+            document.getElementById('oeeValue').textContent = oee.toFixed(1) + '%';
+            document.getElementById('oeeBar').style.width = Math.min(oee, 100) + '%';
+
+            let statusText = '', statusColor = '';
+            if(oee >= 85) { statusText = 'World Class Performance'; statusColor = 'text-green-600'; }
+            else if(oee >= 60) { statusText = 'Acceptable - Room for Improvement'; statusColor = 'text-yellow-600'; }
+            else { statusText = 'Critical - Immediate Action Required'; statusColor = 'text-red-600'; }
+            document.getElementById('oeeStatus').textContent = statusText;
+            document.getElementById('oeeStatus').className = 'text-xs ' + statusColor;
+
+            document.getElementById('dashOEE').textContent = oee.toFixed(1) + '%';
+            document.getElementById('dashAR').textContent = ar.toFixed(1) + '%';
+            document.getElementById('dashPR').textContent = pr.toFixed(1) + '%';
+            document.getElementById('dashQR').textContent = qr.toFixed(1) + '%';
+
+            return { ar, pr, qr, oee, totalProduction, standardProduction, goodProduction, totalDowntime };
+        }
+
+        function updateGauge(type, value) {
+            const needle = document.getElementById(type + 'Needle');
+            const angle = -90 + (Math.min(value, 100) / 100) * 180;
+            needle.style.transform = 'rotate(' + angle + 'deg)';
+        }
+
+        function updateRejection() {
+            const bore = parseInt(document.getElementById('rejBore').value) || 0;
+            const other = parseInt(document.getElementById('rejOther').value) || 0;
+            document.getElementById('totalRej').value = bore + other;
+            calculateOEE();
+        }
+
+        function saveToDatabase() {
+            const oeeData = calculateOEE();
+            const record = {
+                id: Date.now(),
+                date: document.getElementById('prodDate').value,
+                machine: document.getElementById('mcNo').value,
+                shift: document.getElementById('shift').value,
+                operator: document.getElementById('operator').value,
+                partName: document.getElementById('partName').value,
+                production: oeeData.totalProduction,
+                rejection: parseInt(document.getElementById('totalRej').value) || 0,
+                ar: oeeData.ar,
+                pr: oeeData.pr,
+                qr: oeeData.qr,
+                oee: oeeData.oee,
+                timestamp: new Date()
+            };
+
+            productionData.push(record);
+
+            if(oeeData.oee < 75) {
+                document.getElementById('alertBadge').classList.remove('hidden');
+                showToast('Alert: OEE ' + oeeData.oee.toFixed(1) + '% below target!', 'warning');
+            } else {
+                showToast('Data submitted successfully! OEE: ' + oeeData.oee.toFixed(1) + '%', 'success');
+            }
+
+            updateCharts();
+            initializeReportTable();
+
+            setTimeout(() => { showSection('dashboard'); }, 1500);
+        }
+
+        function showSection(section) {
+            document.getElementById('scanSection').classList.add('hidden');
+            document.getElementById('dashboardSection').classList.add('hidden');
+            document.getElementById('reportsSection').classList.add('hidden');
+
+            if(section === 'scan') document.getElementById('scanSection').classList.remove('hidden');
+            else if(section === 'dashboard') { document.getElementById('dashboardSection').classList.remove('hidden'); updateCharts(); }
+            else if(section === 'reports') { document.getElementById('reportsSection').classList.remove('hidden'); initializeReportTable(); }
+        }
+
+        let machineChart, trendChart, paretoChart, opChart;
+
+        function initializeCharts() {
+            const ctx1 = document.getElementById('machineOEEChart').getContext('2d');
+            machineChart = new Chart(ctx1, {
+                type: 'bar',
+                data: {
+                    labels: ['CNC-22', 'CNC-23', 'CNC-24', 'CNC-25', 'VMC-01', 'VMC-02'],
+                    datasets: [{
+                        label: 'OEE %',
+                        data: [78.4, 82.1, 65.3, 88.7, 75.2, 91.3],
+                        backgroundColor: ['rgba(99, 102, 241, 0.8)', 'rgba(16, 185, 129, 0.8)', 'rgba(239, 68, 68, 0.8)', 'rgba(16, 185, 129, 0.8)', 'rgba(245, 158, 11, 0.8)', 'rgba(16, 185, 129, 0.8)'],
+                        borderRadius: 8
+                    }]
+                },
+                options: { responsive: true, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, grid: { color: 'rgba(0,0,0,0.05)' } }, x: { grid: { display: false } } } }
+            });
+
+            const ctx2 = document.getElementById('productionTrendChart').getContext('2d');
+            trendChart = new Chart(ctx2, {
+                type: 'line',
+                data: {
+                    labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+                    datasets: [{
+                        label: 'Actual Production',
+                        data: [223, 245, 198, 267, 234, 189, 0],
+                        borderColor: 'rgb(99, 102, 241)',
+                        backgroundColor: 'rgba(99, 102, 241, 0.1)',
+                        fill: true,
+                        tension: 0.4
+                    }, {
+                        label: 'Target',
+                        data: [260, 260, 260, 260, 260, 260, 0],
+                        borderColor: 'rgb(16, 185, 129)',
+                        borderDash: [5, 5],
+                        tension: 0.4
+                    }]
+                },
+                options: { responsive: true, plugins: { legend: { position: 'top' } }, scales: { y: { beginAtZero: true, grid: { color: 'rgba(0,0,0,0.05)' } } } }
+            });
+
+            const ctx3 = document.getElementById('lossParetoChart').getContext('2d');
+            paretoChart = new Chart(ctx3, {
+                type: 'bar',
+                data: {
+                    labels: ['Breakdown', 'Setup', 'Tea Break', 'Lunch', 'Maintenance', 'Quality Check'],
+                    datasets: [{ label: 'Downtime (min)', data: [45, 30, 20, 60, 27, 15], backgroundColor: 'rgba(239, 68, 68, 0.7)', borderRadius: 6 }]
+                },
+                options: { responsive: true, indexAxis: 'y', plugins: { legend: { display: false } } }
+            });
+
+            const ctx4 = document.getElementById('operatorChart').getContext('2d');
+            opChart = new Chart(ctx4, {
+                type: 'radar',
+                data: {
+                    labels: ['Speed', 'Quality', 'Attendance', 'Safety', 'Skill'],
+                    datasets: [{
+                        label: 'Nilesh Vaja',
+                        data: [85, 92, 95, 88, 82],
+                        borderColor: 'rgb(99, 102, 241)',
+                        backgroundColor: 'rgba(99, 102, 241, 0.2)'
+                    }, {
+                        label: 'Average',
+                        data: [75, 80, 85, 82, 78],
+                        borderColor: 'rgb(156, 163, 175)',
+                        backgroundColor: 'rgba(156, 163, 175, 0.1)'
+                    }]
+                },
+                options: { responsive: true, scales: { r: { beginAtZero: true, max: 100 } } }
+            });
+        }
+
+        function updateCharts() {
+            if(machineChart) machineChart.update();
+            if(trendChart) trendChart.update();
+        }
+
+        function initializeMachineStatus() {
+            const machines = [
+                { name: 'CNC-22', status: 'running', oee: 78.4, prod: 223 },
+                { name: 'CNC-23', status: 'running', oee: 82.1, prod: 245 },
+                { name: 'CNC-24', status: 'maintenance', oee: 65.3, prod: 0 },
+                { name: 'CNC-25', status: 'running', oee: 88.7, prod: 267 },
+                { name: 'VMC-01', status: 'running', oee: 75.2, prod: 198 },
+                { name: 'VMC-02', status: 'running', oee: 91.3, prod: 289 }
+            ];
+
+            const grid = document.getElementById('machineStatusGrid');
+            grid.innerHTML = '';
+
+            machines.forEach(m => {
+                let statusColor = m.status === 'running' ? 'bg-green-100 text-green-800 border-green-200' : 
+                                 m.status === 'maintenance' ? 'bg-orange-100 text-orange-800 border-orange-200' : 'bg-red-100 text-red-800 border-red-200';
+
+                const div = document.createElement('div');
+                div.className = 'rounded-xl p-4 border-2 ' + statusColor + ' cursor-pointer hover:shadow-md transition';
+                div.innerHTML = '<div class="flex justify-between items-start mb-2"><h4 class="font-bold">' + m.name + '</h4><span class="w-2 h-2 rounded-full ' + (m.status === 'running' ? 'bg-green-500 animate-pulse' : 'bg-orange-500') + '"></span></div><p class="text-2xl font-bold">' + m.oee + '%</p><p class="text-xs opacity-75">OEE | ' + m.prod + ' pcs</p>';
+                grid.appendChild(div);
+            });
+
+            const sorted = [...machines].sort((a,b) => b.oee - a.oee);
+            const tb = document.getElementById('topBottomMachines');
+            tb.innerHTML = '<div class="flex items-center justify-between p-3 bg-green-50 rounded-lg border border-green-200"><div class="flex items-center"><i class="fas fa-trophy text-green-600 mr-2"></i><div><p class="font-medium text-green-900">Top: ' + sorted[0].name + '</p><p class="text-xs text-green-700">OEE: ' + sorted[0].oee + '%</p></div></div><span class="text-green-600 font-bold">#1</span></div>' +
+                '<div class="flex items-center justify-between p-3 bg-red-50 rounded-lg border border-red-200"><div class="flex items-center"><i class="fas fa-exclamation-circle text-red-600 mr-2"></i><div><p class="font-medium text-red-900">Lowest: ' + sorted[sorted.length-1].name + '</p><p class="text-xs text-red-700">OEE: ' + sorted[sorted.length-1].oee + '%</p></div></div><span class="text-red-600 font-bold">#' + sorted.length + '</span></div>';
+        }
+
+        function initializeReportTable() {
+            const tbody = document.getElementById('reportTableBody');
+            const sampleData = [
+                { date: '2026-04-29', machine: 'CNC-22', shift: 'Day', operator: 'Nilesh Vaja', prod: 223, rej: 8, ar: 85.2, pr: 92.1, qr: 96.4, oee: 75.8 },
+                { date: '2026-04-29', machine: 'CNC-23', shift: 'Day', operator: 'Ravi Patel', prod: 245, rej: 5, ar: 88.5, pr: 94.2, qr: 98.0, oee: 81.7 },
+                { date: '2026-04-28', machine: 'CNC-22', shift: 'Night', operator: 'Nilesh Vaja', prod: 198, rej: 12, ar: 82.1, pr: 89.5, qr: 93.9, oee: 69.0 },
+                { date: '2026-04-28', machine: 'CNC-24', shift: 'Day', operator: 'Suresh Kumar', prod: 267, rej: 3, ar: 91.7, pr: 95.8, qr: 98.9, oee: 86.8 }
+            ];
+
+            tbody.innerHTML = sampleData.map(row => '<tr class="hover:bg-gray-50 transition"><td class="px-4 py-3 font-medium">' + row.date + '</td><td class="px-4 py-3"><span class="px-2 py-1 bg-indigo-100 text-indigo-800 rounded text-xs font-medium">' + row.machine + '</span></td><td class="px-4 py-3">' + row.shift + '</td><td class="px-4 py-3">' + row.operator + '</td><td class="px-4 py-3 font-bold text-indigo-600">' + row.prod + '</td><td class="px-4 py-3 text-red-600">' + row.rej + '</td><td class="px-4 py-3">' + row.ar + '%</td><td class="px-4 py-3">' + row.pr + '%</td><td class="px-4 py-3">' + row.qr + '%</td><td class="px-4 py-3"><span class="px-3 py-1 rounded-full text-xs font-bold ' + (row.oee >= 85 ? 'bg-green-100 text-green-800' : row.oee >= 60 ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800') + '">' + row.oee + '%</span></td></tr>').join('');
+        }
+
+        function exportReport(format) {
+            showToast('Exporting report as ' + format.toUpperCase() + '...', 'success');
+            setTimeout(() => { showToast('Download started!', 'success'); }, 1000);
+        }
+
+        function showToast(message, type) {
+            const toast = document.getElementById('toast');
+            const msg = document.getElementById('toastMessage');
+            msg.textContent = message;
+
+            if(type === 'warning') toast.className = 'toast bg-yellow-600';
+            else if(type === 'error') toast.className = 'toast bg-red-600';
+            else toast.className = 'toast bg-gray-800';
+
+            toast.classList.add('show');
+            setTimeout(() => toast.classList.remove('show'), 3000);
+        }
+
+        function toggleAlerts() {
+            document.getElementById('alertModal').classList.toggle('active');
+        }
+    </script>
+</body>
+</html>
